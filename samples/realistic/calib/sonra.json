@@ -1,0 +1,34 @@
+{
+  "stage": "sonra",
+  "demos": {
+    "gardisette": {
+      "gsm": 187,
+      "cover": 91.6,
+      "open": 8.4,
+      "albedo": {
+        "eye": 0.925,
+        "far": 0.928,
+        "loupe": 0.819
+      },
+      "dark": {
+        "eye": 1.011,
+        "far": 0.982
+      }
+    },
+    "lhotse": {
+      "gsm": 126.7,
+      "cover": 73.9,
+      "open": 26.1,
+      "albedo": {
+        "eye": 0.824,
+        "far": 0.824,
+        "loupe": 0.662
+      },
+      "dark": {
+        "eye": 5.281,
+        "far": 5.139
+      }
+    }
+  },
+  "tabanFarki": null
+}

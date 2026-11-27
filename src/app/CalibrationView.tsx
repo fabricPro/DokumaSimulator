@@ -28,6 +28,7 @@ import {
   simView,
   zoomAt,
   type CalibView,
+  type FabricInput,
   type Luster,
   type Point,
   type Quality,
@@ -38,6 +39,7 @@ import {
 import { fabricInputFromSpec } from '../realistic/adapters/fromSpec';
 import { DEFAULT_PACKING, PACK_KIND_LABEL, packKind, type PackingParams, type PackKind } from '../realistic/packing';
 import { Slider } from './Controls';
+import { bandCentreMm, bandColor, referenceSpec, type ReferenceFabric } from './referans';
 
 /**
  * calibration/photos/ klasöründeki gerçek kumaş makro fotoğrafları (geliştirmede ve build'de URL olarak). Aynı adlı
@@ -48,12 +50,19 @@ const FOLDER_PHOTOS = import.meta.glob('/calibration/photos/*.{jpg,jpeg,png,webp
   import: 'default',
   eager: true,
 }) as Record<string, string>;
-const FOLDER_SIDECARS = import.meta.glob('/calibration/photos/*.json', { import: 'default', eager: true }) as Record<string, { pxPerCm?: number }>;
+const FOLDER_SIDECARS = import.meta.glob('/calibration/photos/*.json', { import: 'default', eager: true }) as Record<
+  string,
+  { pxPerCm?: number; rotateDeg?: number }
+>;
+/** calibration/presets/ altındaki hazır preset'ler (referans numuneler). */
+const folderPresets = Object.entries(
+  import.meta.glob('/calibration/presets/*.json', { query: '?raw', import: 'default', eager: true }) as Record<string, string>,
+).map(([path, text]) => ({ file: path.split('/').pop()!, text }));
 const folderPhotos = Object.entries(FOLDER_PHOTOS)
   .map(([path, url]) => {
     const name = path.split('/').pop()!;
     const side = FOLDER_SIDECARS[path.replace(/\.[^.]+$/, '.json')];
-    return { name, url, pxPerCm: side?.pxPerCm };
+    return { name, url, pxPerCm: side?.pxPerCm, rotateDeg: side?.rotateDeg };
   })
   .sort((a, b) => a.name.localeCompare(b.name));
 const clonePacking = (p: PackingParams): PackingParams => ({
@@ -64,6 +73,21 @@ const clonePacking = (p: PackingParams): PackingParams => ({
 const MIN_S = 20; // px/cm
 const MAX_S = 20000;
 const LUSTER_LABEL: Record<Luster, string> = { mat: 'Mat', yarimat: 'Yarı mat', parlak: 'Parlak' };
+/** Fotoğrafı 90° katları kadar (saat yönünde) döndürür; ölçek ve işaretleme döndürülmüş görüntüde çalışır. */
+function rotated(img: HTMLImageElement, deg: number): { url: string; width: number; height: number } {
+  const q = ((Math.round(deg / 90) % 4) + 4) % 4;
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  if (q === 0) return { url: img.src, width: w, height: h };
+  const c = document.createElement('canvas');
+  c.width = q % 2 ? h : w;
+  c.height = q % 2 ? w : h;
+  const g = c.getContext('2d')!;
+  g.translate(c.width / 2, c.height / 2);
+  g.rotate((q * Math.PI) / 2);
+  g.drawImage(img, -w / 2, -h / 2);
+  return { url: c.toDataURL('image/jpeg', 0.92), width: c.width, height: c.height };
+}
 
 interface Photo {
   url: string;
@@ -136,21 +160,25 @@ export default function CalibrationView({ spec, seed }: { spec: FabricSpec; seed
   const stage = useSize(stageRef);
   const simPane = useSize(simPaneRef);
 
-  // Kumaş girdisi: uygulamadaki FabricSpec + iplik tipi yüzey ayarları + tohum
+  /** Referans preset'i seçiliyse kumaş uygulamadaki desen yerine preset'ten kurulur (kullanıcı verisi değişmez). */
+  const [reference, setReference] = useState<ReferenceFabric | null>(null);
+  const activeSpec = useMemo(() => (reference ? referenceSpec(reference) : spec), [reference, spec]);
+
+  // Kumaş girdisi: FabricSpec + iplik tipi yüzey ayarları + tohum (referans numune mamul ölçüleriyle)
   const base = useMemo(() => {
     try {
-      return fabricInputFromSpec(spec);
+      return fabricInputFromSpec(activeSpec, undefined, reference ? { densities: 'finished' } : {});
     } catch {
       return null;
     }
-  }, [spec]);
+  }, [activeSpec, reference]);
   const input = useMemo(() => (base ? { ...applySurfaces(base, overrides), seed } : null), [base, overrides, seed]);
   const typeLabels = useMemo(() => {
-    const nW = spec.warpSlots.length;
+    const nW = activeSpec.warpSlots.length;
     return (input?.yarnTypes ?? []).map((y, i) =>
       i < nW ? `Çözgü ${SLOT_NAMES[i]} — ${y.unit} ${y.count}` : `Atkı ${SLOT_NAMES[i - nW]} — ${y.unit} ${y.count}`,
     );
-  }, [input, spec.warpSlots.length]);
+  }, [input, activeSpec.warpSlots.length]);
   const sel = Math.min(selType, Math.max(0, (input?.yarnTypes.length ?? 1) - 1));
   const selYarn = input?.yarnTypes[sel];
 
@@ -196,20 +224,32 @@ export default function CalibrationView({ spec, seed }: { spec: FabricSpec; seed
 
   /* ------------------------------ fotoğraf ------------------------------ */
 
-  const showPhoto = (url: string, name: string, pxPerCm?: number) => {
+  /** `centre`: döndürmeden önceki fotoğraf noktası (px) panelin ortasına gelir, ölçek 1:1 (fotoğraf pikseli). */
+  const showPhoto = (url: string, name: string, pxPerCm?: number, rotateDeg = 0, centre?: { px: [number, number]; bandCm: number }) => {
     const img = new Image();
     img.onload = () => {
       const scale = pxPerCm && pxPerCm > 0 ? pxPerCm : photoPxPerCm;
       if (pxPerCm && pxPerCm > 0) setPhotoPxPerCm(pxPerCm);
-      setPhoto({ url, name, width: img.naturalWidth, height: img.naturalHeight });
+      const r = rotated(img, rotateDeg);
+      setPhoto({ url: r.url, name, width: r.width, height: r.height });
       setMarks([]);
-      // Fotoğrafın genişliği panele sığsın
       const paneW = cmp === 'side' ? stage.w / 2 : stage.w;
-      if (paneW > 0) {
-        const s = Math.min(MAX_S, Math.max(MIN_S, paneW / (img.naturalWidth / scale)));
+      if (centre && paneW > 0) {
+        const q = ((Math.round(rotateDeg / 90) % 4) + 4) % 4;
+        const [px, py] = centre.px;
+        const [w, h] = [img.naturalWidth, img.naturalHeight];
+        const [rx, ry] = q === 1 ? [h - py, px] : q === 2 ? [w - px, h - py] : q === 3 ? [py, w - px] : [px, py];
+        const s = scale;
+        const x0Cm = rx / scale - paneW / (2 * s);
+        const y0Cm = ry / scale - stage.h / (2 * s);
+        // simülasyon: kumaşta x = 1 cm ve referans bandının ortası panelin ortasında
+        setView({ screenPxPerCm: s, x0Cm, y0Cm, simShiftCm: [x0Cm - (1 - paneW / (2 * s)), y0Cm + centre.bandCm + stage.h / (2 * s)] });
+      } else if (paneW > 0) {
+        // Fotoğrafın genişliği panele sığsın
+        const s = Math.min(MAX_S, Math.max(MIN_S, paneW / (r.width / scale)));
         setView((v) => ({ ...v, screenPxPerCm: s, x0Cm: 0, y0Cm: 0 }));
       }
-      setMsg(`Fotoğraf: ${name} (${img.naturalWidth}×${img.naturalHeight} px${pxPerCm ? `, ölçek ${pxPerCm} px/cm yan dosyadan` : ''})`);
+      setMsg(`Fotoğraf: ${name} (${r.width}×${r.height} px${pxPerCm ? `, ölçek ${pxPerCm} px/cm` : ''})`);
     };
     img.onerror = () => setMsg('Görüntü açılamadı.');
     img.src = url;
@@ -320,20 +360,28 @@ export default function CalibrationView({ spec, seed }: { spec: FabricSpec; seed
       packing: clonePacking(packing),
       quality,
       ...(photo ? { photoPxPerCm } : {}),
+      ...(reference ? { reference } : {}),
     };
     download(`preset-${slug(name)}.json`, serializePreset(p));
     setMsg(`Preset indirildi: ${name}`);
   };
 
-  const loadPreset = async (file: File) => {
+  const applyPreset = (text: string) => {
     try {
-      const p = parsePreset(await file.text());
+      const p = parsePreset(text);
       setLight({ ...p.light });
       setTuning({ ...p.tuning });
       setPacking(clonePacking(p.packing ?? DEFAULT_PACKING));
       if (p.quality) setQuality(p.quality);
       setPresetName(p.name);
-      const idx = input ? matchingYarnTypes(input, p.yarn) : [];
+      // Referans numunesi varsa kumaş ondan kurulur; iplik tipleri o kumaşta aranır
+      let target: FabricInput | null = input;
+      if (p.reference) {
+        target = fabricInputFromSpec(referenceSpec(p.reference), undefined, { densities: 'finished' });
+        setReference(p.reference);
+        setOverrides({});
+      }
+      const idx = target ? matchingYarnTypes(target, p.yarn) : [];
       if (idx.length) {
         setOverrides((o) => {
           const n = { ...o };
@@ -341,14 +389,25 @@ export default function CalibrationView({ spec, seed }: { spec: FabricSpec; seed
           return n;
         });
         setSelType(idx[0]);
-        setMsg(`Preset yüklendi: ${p.name} → ${idx.map((i) => typeLabels[i]).join(', ')}`);
-      } else {
-        setMsg(`Preset yüklendi: ${p.name}. ${p.yarn.unit} ${p.yarn.count} kumaşta yok; yalnız ışık / görünüm ayarları uygulandı.`);
+      }
+      setMsg(
+        idx.length
+          ? `Preset yüklendi: ${p.name} (${p.yarn.unit} ${p.yarn.count})`
+          : `Preset yüklendi: ${p.name}. ${p.yarn.unit} ${p.yarn.count} kumaşta yok; yalnız ışık / görünüm ayarları uygulandı.`,
+      );
+      const ref = p.reference;
+      const f = ref?.photo ? folderPhotos.find((x) => x.name === ref.photo) : undefined;
+      if (ref && f && target) {
+        const color = bandColor(ref);
+        const bandCm = color ? bandCentreMm(target, color) / 10 : 1;
+        showPhoto(f.url, f.name, ref.photoPxPerCm ?? f.pxPerCm, ref.photoRotateDeg ?? f.rotateDeg,
+          ref.photoCentrePx ? { px: ref.photoCentrePx, bandCm } : undefined);
       }
     } catch (e) {
       setMsg('Preset hatası: ' + (e as Error).message);
     }
   };
+  const loadPreset = async (file: File) => applyPreset(await file.text());
 
   /* -------------------------------- çizim -------------------------------- */
 
@@ -410,7 +469,7 @@ export default function CalibrationView({ spec, seed }: { spec: FabricSpec; seed
               value=""
               onChange={(e) => {
                 const f = folderPhotos.find((x) => x.name === e.target.value);
-                if (f) showPhoto(f.url, f.name, f.pxPerCm);
+                if (f) showPhoto(f.url, f.name, f.pxPerCm, f.rotateDeg);
               }}
             >
               <option value="">{folderPhotos.length ? `Klasörden seç (${folderPhotos.length})…` : 'Klasörde fotoğraf yok'}</option>
@@ -455,6 +514,43 @@ export default function CalibrationView({ spec, seed }: { spec: FabricSpec; seed
           <p className="hint">
             Örn. fotoğraftaki cetvelde 1 cm aralıklı iki çizgiye tıklayın. Fotoğraf yalnız bu tarayıcıda açılır, bir yere gönderilmez.
           </p>
+        </section>
+
+        <section className="panel">
+          <h3>Referans numune</h3>
+          <select
+            value=""
+            onChange={(e) => {
+              const f = folderPresets.find((x) => x.file === e.target.value);
+              if (f) applyPreset(f.text);
+            }}
+          >
+            <option value="">{folderPresets.length ? 'Hazır preset seç…' : 'Hazır preset yok'}</option>
+            {folderPresets.map((f) => (
+              <option key={f.file} value={f.file}>
+                {f.file.replace(/\.json$/, '')}
+              </option>
+            ))}
+          </select>
+          {reference && (
+            <>
+              <p className="hint">
+                {reference.variant} · çözgü {reference.warpDensity}/cm, atkı {reference.weftDensity}/cm, çekme %{reference.warpShrinkPct} / %
+                {reference.weftShrinkPct}
+                {reference.colors ? ' · renkler preset’ten' : ''}
+              </p>
+              <button
+                className="link"
+                onClick={() => {
+                  setReference(null);
+                  setOverrides({});
+                  setSelType(0);
+                }}
+              >
+                Uygulamadaki desene dön
+              </button>
+            </>
+          )}
         </section>
 
         <section className="panel">

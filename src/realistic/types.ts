@@ -1,4 +1,5 @@
 import type { PackingOverrides } from './packing';
+import type { LightingParams } from './lighting';
 /**
  * Gerçekçi render modülü — genel tipler.
  * Bu modül React'e, uygulama state'ine veya store'a bağlı değildir; yalnız bir canvas ve
@@ -140,6 +141,13 @@ export interface Tuning {
   spread?: number;
   /** Paketleme parametreleri (tip başına en/boy ve doldurma oranı, sıkışma; packing.ts DEFAULT_PACKING üzerine). */
   packing?: PackingOverrides;
+  /**
+   * İplik arası küçük boşluk yerel iplik rengiyle mi dolsun (lighting.ts `gap`). Verilmezse Göz / Uzak'ta evet,
+   * Lup'ta hayır (seçili zemin görünür; Lup modunun uzak görünümünde de).
+   */
+  gapFill?: boolean;
+  /** Işık / pozlama (lighting.ts LIGHTING, bakış moduna bağlı) üzerine alan alan geçersiz kılma. */
+  lighting?: Partial<LightingParams>;
   /** Ton eşleme beyaz noktası (pozlama sonrası doğrusal; küçük = daha erken sıkıştırır). Varsayılan 2. */
   whitePoint?: number;
 }

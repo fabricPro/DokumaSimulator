@@ -77,7 +77,11 @@ describe('bakış modu = kumaş uzayında algısal filtre', () => {
   });
   it('malzeme karakteri: Göz / Uzak varsayılanları, Lup etkilenmez, kullanıcı değeri kazanır', () => {
     expect(materialTuning('loupe', { relief: 1 })).toEqual({ relief: 1 });
-    expect(materialTuning('eye', {}).relief).toBe(0.5);
+    expect(materialTuning('eye', {}).relief).toBe(0.35);
+    // Uzak, Göz'den daha düz: rölyef ve yönlü düzensizlik daha düşük
+    expect(materialTuning('far', {}).relief).toBeLessThan(materialTuning('eye', {}).relief);
+    expect(materialTuning('far', {}).irregularity).toBeLessThan(materialTuning('eye', {}).irregularity);
+    expect(materialTuning('eye', {}).irregularity).toBeLessThan(1);
     expect(materialTuning('far', { relief: 0.9 }).relief).toBe(0.9);
     // paketleme turu: uzakta ek yayılma yok (geometri lupla aynı paketlemeden)
     expect((materialTuning('eye', undefined) as { spread?: number }).spread).toBeUndefined();

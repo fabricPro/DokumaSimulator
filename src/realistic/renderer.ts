@@ -19,7 +19,7 @@ import {
   THREAD_VARIATION_PERIOD,
   filterFwhmMm,
   filteredBakeDensity,
-  cappedFwhmMm,
+  prefilterFwhmMm,
   farFilterDistance,
   lruEvictions,
   VIEW_TONE_DE_SCALE,
@@ -30,7 +30,8 @@ import {
   sigmaFromFwhm,
 } from './viewDistance';
 import { threadRand } from './hash';
-import { EXPOSURE, LUSTER_KK_MUL, LUSTER_ORDER, QUALITY_SAMPLES } from './surface';
+import { LUSTER_KK_MUL, LUSTER_ORDER, QUALITY_SAMPLES } from './surface';
+import { lightingFor } from './lighting';
 import { bakeFiberNoise, FIBER_TEX_SIZE, FIBER_TEXELS_PER_D } from './fiberNoise';
 import { crossingTable, geometryParamsFromInput, v2BgHeight, V2_CRIMP_SHARE } from './geometry';
 import { PLY_K } from './relief';
@@ -573,9 +574,18 @@ export function createRealisticRenderer(canvas: AnyCanvas, opts: RendererOptions
     gl.uniform2f(ul('uTileMm'), t.tile.mm[0], t.tile.mm[1]);
     gl.uniform3fv(ul('uLightDir'), lightDirection(v.light.azimuthDeg, v.light.elevationDeg));
     gl.uniform1fv(ul('uLusterMul'), LUSTER_ORDER.map((k) => LUSTER_KK_MUL[k]));
-    gl.uniform1f(ul('uSpecMul'), v.tuning?.specularStrength ?? 1);
+    const lp = lightingFor(v.distance ?? 'loupe', v.tuning?.lighting);
+    gl.uniform1f(ul('uAmbient'), lp.ambient);
+    gl.uniform1f(ul('uDiffuse'), lp.diffuse);
+    gl.uniform1f(ul('uAoFloor'), lp.aoFloor);
+    gl.uniform1f(ul('uCavity'), lp.cavity);
+    gl.uniform1f(ul('uNormal'), lp.normal);
+    gl.uniform1f(ul('uSpecMul'), (v.tuning?.specularStrength ?? 1) * lp.specular);
     gl.uniform1f(ul('uSpecWidthMul'), v.tuning?.specularWidth ?? 1);
-    gl.uniform1f(ul('uExposure'), EXPOSURE);
+    gl.uniform1f(ul('uExposure'), lp.exposure);
+    const gapOn = v.tuning?.gapFill ?? (v.distance ?? 'loupe') !== 'loupe';
+    gl.uniform1f(ul('uGapFill'), gapOn ? lp.gap : 0);
+    gl.uniform2f(ul('uPitchMm'), pitchMm(input.density.warpPerCm), pitchMm(input.density.weftPerCm));
     gl.uniform1f(ul('uMelange'), v.tuning?.melange ?? 1);
     const irl = resolveIrregularity(input, v.tuning?.irregularity ?? 1);
     gl.uniform1ui(ul('uSeed'), irl.seed);
@@ -721,12 +731,14 @@ export function createRealisticRenderer(canvas: AnyCanvas, opts: RendererOptions
     const tile = t.tile;
     const screenPpm = v.pxPerCm / 10;
     // Filtre ekranda σ_px > 1.5 olmasın: yakınlaştıkça filtreli yolun bulanıklığı artmaz (zoom kovasında)
-    const fwhm = cappedFwhmMm(filterFwhmMm(distance), screenPpm);
+    const fwhm = prefilterFwhmMm(distance, screenPpm);
     const dMin = minYarnDiameterMm(input);
     const dbg = opts.debugFilter ?? {};
     const cands = bakes.filter((x) => x.filtered === filtered);
     const Dfilt = filtered ? (dbg.density ?? filteredBakeDensity(fwhm, screenPpm, dMin)) : 0;
+    const lp = lightingFor(v.distance ?? 'loupe', tn.lighting);
     const key = JSON.stringify([
+      lp,
       t.version,
       v.light.azimuthDeg,
       v.light.elevationDeg,
@@ -742,7 +754,7 @@ export function createRealisticRenderer(canvas: AnyCanvas, opts: RendererOptions
       tn.contactShadow ?? 1,
       filtered ? ['F', distance, Dfilt, +fwhm.toFixed(4)] : 0,
       colorBake
-        ? [tn.hairiness ?? 1, tn.specularStrength ?? 1, tn.specularWidth ?? 1, tn.melange ?? 1, tn.background ?? 'darkgray', tn.whitePoint ?? 2]
+        ? [tn.hairiness ?? 1, tn.specularStrength ?? 1, tn.specularWidth ?? 1, tn.melange ?? 1, tn.background ?? 'darkgray', tn.whitePoint ?? 2, tn.gapFill ?? null]
         : 0,
     ]);
     const keyBase = filtered ? key.replace(JSON.stringify(['F', distance, Dfilt, +fwhm.toFixed(4)]), JSON.stringify(['F', distance])) : key;
@@ -839,12 +851,13 @@ export function createRealisticRenderer(canvas: AnyCanvas, opts: RendererOptions
         gl.uniform1f(uo('uPxPerMm'), ppm);
         gl.uniform1f(uo('uPitchPx'), pitchMm(input.density.warpPerCm) * ppm);
         gl.uniform1i(uo('uAoScales'), q.ao);
-        gl.uniform1f(uo('uAoStrength'), tn.aoStrength ?? 1);
+        gl.uniform1f(uo('uAoStrength'), (tn.aoStrength ?? 1) * lp.ao);
         gl.uniform1i(uo('uShadowSteps'), q.shadow);
         gl.uniform3fv(uo('uLightDir'), lightDirection(v.light.azimuthDeg, v.light.elevationDeg));
         gl.uniform1f(uo('uRRef'), t.rMax);
         gl.uniform1i(uo('uWrap'), windowed ? 0 : 1);
-        gl.uniform1f(uo('uContact'), tn.contactShadow ?? 1);
+        gl.uniform1f(uo('uContact'), (tn.contactShadow ?? 1) * lp.contact);
+        gl.uniform1f(uo('uShadowDark'), lp.shadow);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         const b: Bake = { key, keyBase, tile, occ: occ.tex, color: null, size: [w, h], ms: 0, origin, span, windowed, density: ppm, filtered };
         // 3) renk döşemesi (sRGB, mip'li): mobil ya da filtreli yol
@@ -969,7 +982,7 @@ export function createRealisticRenderer(canvas: AnyCanvas, opts: RendererOptions
         // Gerçekçi lup: Lup tam detay; Göz / Uzak "malzeme" karakteri (iplik araları kapalı, açık zemin)
         const vReal: ViewParams = dist === 'loupe' ? v : { ...v, tuning: materialTuning(dist, tnU) };
         // Uzak görünüm: Göz (ya da Uzak) filtresi, malzeme karakteri, uzak zemin
-        const vFar: ViewParams = { ...v, distance: fdist, tuning: { ...materialTuning(fdist, tnU), background: bgFar } };
+        const vFar: ViewParams = { ...v, distance: fdist, tuning: { gapFill: dist !== 'loupe', ...materialTuning(fdist, tnU), background: bgFar } };
         // Ölçeğe bağlı geçiş (viewDistance.REAL_BLEND_*): ortalama iplik çapı < 6 px uzak görünüm, 6–12 px blend,
         // > 12 px tam lup. Her panel kendi px/mm'sine göre bağımsız karar verir. Büyüteç dairesi: forceReal.
         let wReal = tnU.forceReal ? 1 : realWeight(meanYarnDiameterMm(input), ppm);

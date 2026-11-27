@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "name": "Gardisette referansı",
+  "yarn": { "count": 10, "unit": "Ne" },
+  "surface": { "luster": "mat", "hairiness": 0.3 },
+  "light": { "azimuthDeg": 135, "elevationDeg": 45 },
+  "tuning": { "aoStrength": 1, "specularStrength": 1, "specularWidth": 1, "hairiness": 1, "irregularity": 1 },
+  "reference": {
+    "demo": "gardisette-bendix-stripe",
+    "variant": "Varyant 3",
+    "warpDensity": 20,
+    "weftDensity": 19,
+    "warpShrinkPct": 10,
+    "weftShrinkPct": 10,
+    "colors": { "zemin": "#ece6d8", "2": "#b4a252" },
+    "photo": "IMG20261127144915.jpg",
+    "photoPxPerCm": 1050,
+    "photoRotateDeg": 90,
+    "band": "2",
+    "photoCentrePx": [698, 748],
+    "measuredGsm": 190
+  },
+  "note": "Renk geçersiz kılma yalnız bu preset'te (hiçbir renk yolunda beyaz çözgü + hardal sarı yok). Ölçümler: calibration/NOTES.md."
+}

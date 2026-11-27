@@ -45,6 +45,14 @@ export function filterSigmaMm(distance: ViewDistance): number {
 
 /** Gauss σ = FWHM / (2·√(2·ln 2)) ≈ FWHM / 2.355. */
 export const FWHM_PER_SIGMA = 2 * Math.sqrt(2 * Math.LN2);
+/**
+ * Uzak (2 m) yüzey ön süzgeci: açısal çözünürlüğün (σ ≈ 0.23 mm) ötesinde, bu mesafeden yüzey düz okunur — kısa örgü
+ * periyodu (≈ 1.5–2 mm: çaprazlama başlıklarının oluşturduğu desen) belirgin kalmamalı. VARSAYIM (gözle / ölçümle):
+ * σ = 0.5 mm (periyot 1.5 mm'de modülasyon ≈ %11, 2 mm'de ≈ %29); bant kenarı hafif yumuşar. Ekranda en fazla
+ * FAR_MAX_SIGMA_PX piksel: yakınlaştırınca örgü yine seçilir.
+ */
+export const FAR_SURFACE_SIGMA_MM = 0.5;
+export const FAR_MAX_SIGMA_PX = 3;
 export function sigmaFromFwhm(fwhmMm: number): number {
   return fwhmMm / FWHM_PER_SIGMA;
 }
@@ -167,14 +175,28 @@ export function lruEvictions<T>(entries: Array<{ id: T; bytes: number }>, keep: 
 /**
  * Göz / Uzak "malzeme" karakteri (net çizimde ve filtreli pişirmede aynı, geçiş tutarlı olsun): gözle bakılan kumaş
  * kapalı yüzeyli, iplik içi detay orta düzeyde, siyah boşluk yok. Kullanıcının verdiği Tuning değerleri ezer.
- * VARSAYIM (gözle seçildi): rölyef 0.5 (büküm / lif kabartması yarıya), melanj 0.7, tüylülük 0.5,
- * yumuşak kenar 0.12·a (iplik kenarında lif dolgusu: kapsama geçişi kesit yarı genişliğinin %12'si).
+ * VARSAYIM (gözle seçildi): uzaktan yüzey düz ve mat — rölyef (büküm / lif kabartması), melanj, tüylülük ve
+ * yönlü düzensizlik Göz'de azaltılır, Uzak'ta daha da; yumuşak kenar 0.12·a (iplik kenarında lif dolgusu: kapsama
+ * geçişi kesit yarı genişliğinin %12'si). Işık / pozlama ayrı: lighting.ts.
  * Paketleme turu: eski "yayılma ×2.2" kaldırıldı — geometri lupla aynı paketlemeden (packing.ts) gelir; kumaş
  * paketleme kadar kapanır, boş diş şeritleri ve gerçekten seyrek doku açık kalır.
  */
-export const MATERIAL_DEFAULTS = { relief: 0.5, melange: 0.7, hairiness: 0.5, softEdge: 0.12 } as const;
-export function materialTuning<T extends object>(distance: ViewDistance, tuning?: T): T & typeof MATERIAL_DEFAULTS {
-  return (distance === 'loupe' ? { ...(tuning ?? {}) } : { ...MATERIAL_DEFAULTS, ...(tuning ?? {}) }) as T & typeof MATERIAL_DEFAULTS;
+export interface MaterialDefaults {
+  relief: number;
+  melange: number;
+  hairiness: number;
+  softEdge: number;
+  /** İplik başına düzensizlik (ton, kalınlık, yol sapması) çarpanı. */
+  irregularity: number;
+  /** Kumaş ölçeğinde düzensizlik (barre, çözgü dalgası, atkı yayı) çarpanı. */
+  fabricIrregularity: number;
+}
+export const MATERIAL_DEFAULTS: Record<Exclude<ViewDistance, 'loupe'>, MaterialDefaults> = {
+  eye: { relief: 0.35, melange: 0.6, hairiness: 0.5, softEdge: 0.12, irregularity: 0.6, fabricIrregularity: 0.6 },
+  far: { relief: 0.2, melange: 0.4, hairiness: 0.35, softEdge: 0.12, irregularity: 0.4, fabricIrregularity: 0.4 },
+};
+export function materialTuning<T extends object>(distance: ViewDistance, tuning?: T): T & MaterialDefaults {
+  return (distance === 'loupe' ? { ...(tuning ?? {}) } : { ...MATERIAL_DEFAULTS[distance], ...(tuning ?? {}) }) as T & MaterialDefaults;
 }
 
 /**
@@ -237,4 +259,12 @@ export const FILTER_MAX_SIGMA_PX = 1.5;
 export function cappedFwhmMm(fwhmMm: number, pxPerMm: number): number {
   const bucket = 2 ** Math.round(Math.log2(Math.max(pxPerMm, 1e-6)));
   return Math.min(fwhmMm, (FILTER_MAX_SIGMA_PX * FWHM_PER_SIGMA) / bucket);
+}
+
+/** Filtreli pişirmenin ön süzgeç FWHM'i (mm): açısal filtre (σ_px sınırlı); Uzak'ta ayrıca yüzey süzgeci. */
+export function prefilterFwhmMm(distance: ViewDistance, pxPerMm: number): number {
+  const base = cappedFwhmMm(filterFwhmMm(distance), pxPerMm);
+  if (distance !== 'far') return base;
+  const bucket = 2 ** Math.round(Math.log2(Math.max(pxPerMm, 1e-6)));
+  return Math.max(base, Math.min(FAR_SURFACE_SIGMA_MM, FAR_MAX_SIGMA_PX / bucket) * FWHM_PER_SIGMA);
 }

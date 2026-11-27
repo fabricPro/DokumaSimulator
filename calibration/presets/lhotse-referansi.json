@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "LHOTSE referansı",
+  "yarn": { "count": 24, "unit": "Ne" },
+  "surface": { "luster": "mat", "hairiness": 0.3 },
+  "light": { "azimuthDeg": 135, "elevationDeg": 45 },
+  "tuning": { "aoStrength": 1, "specularStrength": 1, "specularWidth": 1, "hairiness": 1, "irregularity": 1 },
+  "reference": {
+    "demo": "lhotse-natural",
+    "variant": "Varyasyon 1",
+    "warpDensity": 15,
+    "weftDensity": 15,
+    "warpShrinkPct": 10,
+    "weftShrinkPct": 10,
+    "band": "2"
+  },
+  "note": "Doğrulama kumaşı (24/1 Ne eğrilmiş + 900 dn tekstüre atkı; seyrek). Renkler demo verisinden."
+}

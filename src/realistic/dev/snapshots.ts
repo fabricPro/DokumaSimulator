@@ -25,6 +25,7 @@ import { pitchMm } from '../scale';
 import { packingSnapshots } from './packingSnapshots';
 import { reedFixSnapshots } from './reedFixSnapshots';
 import { regulatorSnapshots } from './regulatorSnapshots';
+import { calibSnapshots } from './calibSnapshots';
 import { threadingSnapshots } from './threadingSnapshots';
 
 declare global {
@@ -1609,6 +1610,17 @@ async function scaleSwitchSnapshots(say: (t: string) => void) {
 
 async function run() {
   const tagParam = new URLSearchParams(location.search).get('phase') ?? '1';
+  if (tagParam === 'calib') {
+    SAVE_TAG = 'calib';
+    const say = (t: string) => (document.getElementById('log')!.textContent += t + '\n');
+    const stage = new URLSearchParams(location.search).get('stage');
+    // Aşama açıkça verilmeli: sayfa yenilenince "önce" görüntüleri yanlışlıkla ezilmesin
+    if (stage !== 'once' && stage !== 'sonra') return say('stage=once ya da stage=sonra verin.');
+    window.__snapshotsReport = await calibSnapshots(say, stage);
+    window.__snapshotsDone = true;
+    say('Bitti.');
+    return;
+  }
   if (tagParam === 'regulator') {
     SAVE_TAG = 'regulator';
     const say = (t: string) => (document.getElementById('log')!.textContent += t + '\n');

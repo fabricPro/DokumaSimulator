@@ -20,7 +20,8 @@
  *  - Kajiya-Kay iki lob: teğet = iplik ekseni + eğim; 0.05·s^12 + 0.10·s^90 (× parlaklık × speküler ayarı;
  *    üsler speküler genişliğe bölünür).
  *  - Kavite: 0.55 + 0.45·kat profili (oluklarda kararma).
- *  - Birleştirme: albedo·(0.22·ao + 0.95·difüz·gölge·ao)·kavite + speküler·gölge·ao·kavite; ×1.25 pozlama.
+ *  - Birleştirme: albedo·(ambient·ao + diffuse·difüz·gölge·ao)·kavite + speküler·gölge·ao·kavite; × pozlama
+ *    (katsayılar lighting.ts: Lup / Göz / Uzak).
  *  - Zemin (Tuning.background): koyu gri (doğrusal ≈ 0.02, varsayılan) / siyah / arkadan ışık (boşluk aydınlık,
  *    iplik koyu siluet + kalınlığa bağlı geçirgenlik + kenar ışığı).
  *  - Melanj (C): albedo × (1 + 0.045·lif gürültüsü + 0.015·ince lif) ≈ ±%6 — iplik boyunca uzamış.
@@ -70,6 +71,7 @@ uniform vec3 uLightDir;
 uniform float uRRef;           // gb2.w birimi (mm)
 uniform int uWrap;             // 1: döşeme pişirme — komşular kenarda sarmalanır
 uniform float uContact;        // kontakt gölge şiddeti (0 = kapalı, 1 = varsayılan)
+uniform float uShadowDark;     // yönlü gölgenin en büyük karartması (lighting.ts)
 
 out vec4 outOcc;
 ${COMMON_GLSL}
@@ -135,7 +137,7 @@ void main() {
       if (t > len) break;
       float hs = hMm(p + ivec2(round(dir * t))) * uPxPerMm;
       float occ = clamp((hs - (hp0 + t * slopeL)) / thr, 0.0, 1.0);
-      sh = min(sh, 1.0 - 0.75 * occ);
+      sh = min(sh, 1.0 - uShadowDark * occ);
     }
   }
   outOcc = vec4(ao, sh, 0.0, 1.0);
@@ -188,7 +190,14 @@ uniform float uSpecMul;
 uniform float uSpecWidthMul;
 uniform uint uSeed;             // Faz 4 tohum
 uniform float uColorDE;         // renk sapması (OKLab×100)
-uniform float uExposure;        // prototip ×1.25
+uniform float uExposure;        // lighting.ts (bakış moduna bağlı)
+uniform float uAmbient;
+uniform float uDiffuse;
+uniform float uAoFloor;
+uniform float uCavity;
+uniform float uNormal;
+uniform float uGapFill;         // > 0: küçük boşluk = yerel iplik rengi × bu katsayı (Göz / Uzak)
+uniform vec2 uPitchMm;
 
 out vec4 outColor;
 ${COMMON_GLSL}
@@ -266,6 +275,37 @@ vec3 backlitThread(vec3 base, float v, float d, float diffv, float ao) {
   return base * (0.03 + 0.03 * diffv * ao) + base * 0.35 * trans * gapColor(1.0, 1.0) + vec3(0.10) * rim;
 }
 
+// Boşluk dolgusu (Göz / Uzak): noktayı çevreleyen iki çözgü ve iki atkı. Dönüş: (açıklık: 0 küçük boşluk → dolgu,
+// 1 gerçek delik → zemin); renk fill ile döner. Gerçek delik: merkez aralığı ortalamanın çok üstünde (boş diş, regülatör
+// grubu arası) ya da iki yönde de açık alan büyük (seyrek doku). VARSAYIM eşikler: aralık 1.35–1.8·p, alan %15–35.
+float threadCentre(int ax, int idx, out float halfW) {
+  int per = ax == 0 ? uPeriod.x : uPeriod.y;
+  vec4 t0 = texelFetch(uThreads, ivec2(pmod(idx, per), ax * 4), 0);
+  halfW = t0.x * sqrt(t0.z);
+  return (float(idx) + 0.5) * (ax == 0 ? uPitchMm.x : uPitchMm.y) + t0.y;
+}
+void bracket(int ax, float x, out int k, out float c0, out float c1, out float h0, out float h1) {
+  float pt = ax == 0 ? uPitchMm.x : uPitchMm.y;
+  k = int(floor(x / pt - 0.5));
+  c0 = threadCentre(ax, k, h0);
+  c1 = threadCentre(ax, k + 1, h1);
+  for (int n = 0; n < 16; n++) { if (!(x < c0)) break; k -= 1; c1 = c0; h1 = h0; c0 = threadCentre(ax, k, h0); }
+  for (int n = 0; n < 16; n++) { if (!(x >= c1)) break; k += 1; c0 = c1; h0 = h1; c1 = threadCentre(ax, k + 1, h1); }
+}
+float gapOpening(vec2 mm, out vec3 fill) {
+  int i, j;
+  float a0, a1, ha0, ha1, b0, b1, hb0, hb1;
+  bracket(0, mm.x, i, a0, a1, ha0, ha1);
+  bracket(1, mm.y, j, b0, b1, hb0, hb1);
+  int iN = mm.x - a0 < a1 - mm.x ? i : i + 1;
+  int jN = mm.y - b0 < b1 - mm.y ? j : j + 1;
+  float dw = threadYarn(true, iN).x, df = threadYarn(false, jN).x;
+  fill = (threadBase(true, iN) * dw + threadBase(false, jN) * df) / max(dw + df, 1e-6);
+  float spacing = max((a1 - a0) / uPitchMm.x, (b1 - b0) / uPitchMm.y);
+  float area = max(a1 - a0 - ha0 - ha1, 0.0) / uPitchMm.x * max(b1 - b0 - hb0 - hb1, 0.0) / uPitchMm.y;
+  return max(smoothstep(1.35, 1.8, spacing), smoothstep(0.15, 0.35, area));
+}
+
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   vec4 g0 = texelFetch(uGb0, p, 0);
@@ -279,12 +319,17 @@ void main() {
   float ao = occ.x;
   float sh = occ.y;
   // İplik pikselinde AO tabanı: alttaki iplik kararır ama kaybolmaz (açık doku)
-  float aoT = max(ao, 0.35);
+  float aoT = max(ao, uAoFloor);
   vec3 L = normalize(uLightDir);
   vec4 hair = uHairOn == 1 ? texture(uHairTile, tuv) : vec4(0.0);
   float diffFlat = clamp(L.z * 0.75 + 0.25, 0.0, 1.0);
-  float lightFlat = 0.22 * aoT + 0.95 * diffFlat * sh * aoT;
+  float lightFlat = uAmbient * aoT + uDiffuse * diffFlat * sh * aoT;
   vec3 gap = gapColor(ao, sh);
+  if (uGapFill > 0.0 && uBg != 2 && !(g1.z > 0.5 && g1.w > 0.999)) {
+    vec3 fill;
+    float open = gapOpening(mm, fill);
+    gap = mix(fill * (uAmbient + uDiffuse * diffFlat) * uGapFill, gap, open);
+  }
 
   // Alt katman (kenarda / kesişim çizgisinde görünür): analitik taban normali, basit difüz; kenarı zemine karışır
   vec3 under = gap;
@@ -294,11 +339,11 @@ void main() {
     bool w2 = ax2 < 1.5;
     int idx2 = int(round(g3.x));
     float cov2 = clamp((g3.y - ax2) / 0.9, 0.0, 1.0);
-    vec3 N2 = vec3(g3.zw, sqrt(max(0.0, 1.0 - dot(g3.zw, g3.zw))));
+    vec3 N2 = normalize(mix(vec3(0.0, 0.0, 1.0), vec3(g3.zw, sqrt(max(0.0, 1.0 - dot(g3.zw, g3.zw)))), uNormal));
     float diff2 = clamp(dot(N2, L) * 0.75 + 0.25, 0.0, 1.0);
     vec3 b2 = threadBase(w2, idx2);
     vec3 c2 = uBg == 2 ? backlitThread(b2, 0.0, threadYarn(w2, idx2).x, diff2, aoT)
-                       : b2 * (0.22 * aoT + 0.95 * diff2 * sh * aoT) * 0.85;
+                       : b2 * (uAmbient * aoT + uDiffuse * diff2 * sh * aoT) * (1.0 - 0.15 * uCavity);
     under = mix(gap, c2, cov2);
   }
 
@@ -323,6 +368,7 @@ void main() {
       vec2 across = (isWarp ? vec2(vv, 0.0) : vec2(0.0, vv)) / kk;
       N = normalize(vec3(across - nup * grad, max(nup, 0.02)));
     }
+    N = normalize(mix(vec3(0.0, 0.0, 1.0), N, uNormal));
     vec3 V = vec3(0.0, 0.0, 1.0);
     vec3 H = normalize(L + V);
     float diff = clamp(dot(N, L) * 0.75 + 0.25, 0.0, 1.0);
@@ -339,14 +385,14 @@ void main() {
     // Melanj: iplik boyunca uzamış lif gürültüsü ~ ±%4.5 (+ kat ±%3: yalnız ipucu, görünürlük ışıktan gelir)
     base *= max(0.0, 1.0 + uMelange * 0.045 * g2.z + 0.03 * (g2.x - 0.76));
     // Kavite: kat olukları ve kesit kenarı kararır
-    float cav = mix(0.6, 1.0, smoothstep(0.0, 0.7, g2.x)) * (1.0 - 0.3 * pow(abs(vv), 3.0));
+    float cav = mix(1.0, mix(0.6, 1.0, smoothstep(0.0, 0.7, g2.x)) * (1.0 - 0.3 * pow(abs(vv), 3.0)), uCavity);
     vec3 top;
     if (uBg == 2) {
       top = backlitThread(base, g0.z, yt.x, diff, aoT) * cav;
     } else {
-      float lightv = (0.22 * aoT + 0.95 * diff * sh * aoT) * cav;
+      float lightv = (uAmbient * aoT + uDiffuse * diff * sh * aoT) * cav;
       // kenarda hafif rim (kesit kenarında ışığı yakalayan lifler)
-      top = base * lightv + spec * sh * aoT * cav + base * 0.10 * pow(abs(vv), 6.0) * diffFlat * sh;
+      top = base * lightv + spec * sh * aoT * cav + base * 0.10 * uNormal * pow(abs(vv), 6.0) * diffFlat * sh;
     }
     col = mix(under, top, cov);
   }

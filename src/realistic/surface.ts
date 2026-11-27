@@ -51,9 +51,6 @@ export const KK_LOBES = [
   { strength: 0.05, exponent: 12 },
   { strength: 0.1, exponent: 90 },
 ] as const;
-/** Prototip çıkış pozlaması (to_srgb(col·1.25)). VARSAYIM. */
-export const EXPOSURE = 1.25;
-
 /** sRGB (0..1) → doğrusal. */
 export function srgbToLinear(c: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);

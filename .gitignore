@@ -4,3 +4,9 @@ dist
 .vite
 __pycache__/
 *.pyc
+# Gerçek numune fotoğrafları yerelde kalır (depo herkese açık); fotoğraf kırpımı içeren karşılaştırma da
+calibration/photos/*.jpg
+calibration/photos/*.jpeg
+calibration/photos/*.png
+calibration/photos/*.webp
+samples/realistic/calib/karsilastirma*.png

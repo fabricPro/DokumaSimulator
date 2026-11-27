@@ -12,6 +12,29 @@ export interface YarnSurface {
   twistPerM?: number;
 }
 
+/** Referans numune kumaşı (preset verisi; kumaşa özel değerler kodda durmaz). app/referans.ts FabricSpec kurar. */
+export interface ReferenceFabric {
+  demo: string;
+  /** Renk yolu adı (.atki.json `varyasyonlar[].ad`). */
+  variant: string;
+  warpDensity: number;
+  weftDensity: number;
+  warpShrinkPct: number;
+  weftShrinkPct: number;
+  /** Renk geçersiz kılma: kolorway anahtarı ("zemin" = çözgü, "1".. = atkı iplik numarası) → '#rrggbb'. */
+  colors?: Record<string, string>;
+  /** calibration/photos/ altındaki ana referans fotoğraf. */
+  photo?: string;
+  photoPxPerCm?: number;
+  photoRotateDeg?: number;
+  /** Fotoğrafta karşılaştırılacak kumaş bölgesinin merkezi (döndürmeden önce, özgün px). */
+  photoCentrePx?: [number, number];
+  /** Fotoğrafın karşılaştırılacağı bant: `colors` anahtarı. */
+  band?: string;
+  /** Numunede ölçülen gramaj (g/m²; bilgi / regresyon). */
+  measuredGsm?: number;
+}
+
 export interface RealisticPreset {
   version: 1;
   name: string;
@@ -25,6 +48,7 @@ export interface RealisticPreset {
   photoPxPerCm?: number;
   /** Paketleme parametreleri (tip başına en/boy + doldurma oranı, sıkışma; packing.ts). Yoksa varsayılan. */
   packing?: PackingParams;
+  reference?: ReferenceFabric;
   note?: string;
 }
 
@@ -87,8 +111,40 @@ export function parsePreset(text: string): RealisticPreset {
   }
   if (raw.photoPxPerCm !== undefined) preset.photoPxPerCm = num(raw.photoPxPerCm, 'photoPxPerCm', 1, 1e6);
   if (raw.packing !== undefined) preset.packing = parsePacking(raw.packing);
+  if (raw.reference !== undefined) preset.reference = parseReference(raw.reference);
   if (typeof raw.note === 'string') preset.note = raw.note;
   return preset;
+}
+
+function parseReference(raw: any): ReferenceFabric {
+  if (!raw || typeof raw.demo !== 'string' || typeof raw.variant !== 'string') {
+    throw new Error('reference.demo ve reference.variant gerekli.');
+  }
+  const out: ReferenceFabric = {
+    demo: raw.demo,
+    variant: raw.variant,
+    warpDensity: num(raw.warpDensity, 'reference.warpDensity', 1, 500),
+    weftDensity: num(raw.weftDensity, 'reference.weftDensity', 1, 500),
+    warpShrinkPct: num(raw.warpShrinkPct, 'reference.warpShrinkPct', 0, 80),
+    weftShrinkPct: num(raw.weftShrinkPct, 'reference.weftShrinkPct', 0, 80),
+  };
+  if (raw.colors !== undefined) {
+    const entries = Object.entries(raw.colors ?? {});
+    if (!entries.every(([, v]) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v))) {
+      throw new Error("reference.colors '#rrggbb' olmalı.");
+    }
+    out.colors = Object.fromEntries(entries) as Record<string, string>;
+  }
+  if (raw.photoCentrePx !== undefined) {
+    const c = raw.photoCentrePx;
+    if (!Array.isArray(c) || c.length !== 2) throw new Error('reference.photoCentrePx [x, y] olmalı.');
+    out.photoCentrePx = [num(c[0], 'reference.photoCentrePx', 0, 1e6), num(c[1], 'reference.photoCentrePx', 0, 1e6)];
+  }
+  for (const k of ['photo', 'band'] as const) if (typeof raw[k] === 'string') out[k] = raw[k];
+  for (const k of ['photoPxPerCm', 'photoRotateDeg', 'measuredGsm'] as const) {
+    if (raw[k] !== undefined) out[k] = num(raw[k], `reference.${k}`, -360, 1e6);
+  }
+  return out;
 }
 
 /** Paketleme bölümü: eksik tipler varsayılanla tamamlanır. */
